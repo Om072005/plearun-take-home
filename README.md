@@ -14,7 +14,7 @@ Python 3.8+, no dependencies, no network. `findings.json` is the output for the 
 3. **Times.** Epoch s/ms/us/ns, ISO with or without offset, US dates, `HH:MM`. Naive stamps use the offset that the same file's ISO stamps carry.
 4. **Claims.** Sentences become clauses, and each quantity becomes one claim whose text is copied verbatim. A sentence with no quantity is `not_checkable`.
 5. **Clocks.** An *anchor* is an event (911 call, stop, on scene...) logged once on two clocks. It gives an offset *interval*. Anchors are combined with Marzullo's intersection algorithm (as in NTP). Two clocks are aligned only when at least two anchors agree, which is never true with a single anchor. Unaligned comparisons carry a slack equal to the largest disagreement seen (at least 120 s).
-6. **Judge** with one rule. `match` only if every relevant row supports the claim. `conflict` only if every relevant row contradicts it beyond tolerance plus clock slack. Otherwise `not_settled`. Cameras cannot identify a vehicle, so they never create a conflict.
+6. **Judge** with one rule. `match` only if every relevant row supports the claim. `conflict` only if every relevant row contradicts it beyond tolerance plus clock slack. Otherwise `not_settled`. Cameras cannot identify a vehicle, so they never create a conflict. Counts never conflict either, because a log can be partial or include other incidents. `HH:MM` claims are tried on both sides of midnight.
 7. **Gate.** The cited row is re-read from the file, and the quote must be an exact substring or the finding drops to `not_settled`.
 
 **Citations.** For CSV and JSON, `row` is the 1-based physical line in the file (marker and header lines count). For WebVTT it is the 1-based cue number.
@@ -26,8 +26,8 @@ Python 3.8+, no dependencies, no network. `findings.json` is the output for the 
 
 ## What it gets wrong
 - Events are linked by keywords. Negations ("did not stop") and multiple vehicles or units can mislink. Ambiguous rows are dropped, which costs recall.
-- `HH:MM` times are placed on the incident date, so incidents that cross midnight are misplaced.
-- Absolute report times are compared against each record's own clock plus slack, because the report's own clock is unknown.
+- A note's `HH:MM` time is placed on the incident date, so a note written after midnight lands on the wrong day. (Report claims are checked against both days.)
+- Absolute report times are compared against each record's own clock plus slack, because the report's own clock is unknown. A source that shares no event with any other source keeps the default 120 s slack. If such a clock is minutes off, the tool can still call a conflict on a single row.
 - It is deliberately conservative: borderline claims become `not_settled`.
 
 ## What breaks first on real records
