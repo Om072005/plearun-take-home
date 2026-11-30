@@ -1,0 +1,17 @@
+# Assignment pack as received (kept locally, not part of the submission)
+/candidate_pack/
+
+# Personal walkthrough notes
+/WALKTHROUGH.md
+
+# Python
+__pycache__/
+*.py[cod]
+.coverage
+htmlcov/
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
