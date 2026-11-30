@@ -62,6 +62,18 @@ class Phrasings(unittest.TestCase):
         kinds = [(c.kind, c.value) for c in self.claims("At 9:14 p.m. the car was in a 45 mph zone.")]
         self.assertEqual(kinds, [("TIME", 76440.0), ("LIMIT", 45.0)])
 
+    def test_limit_phrasings_are_not_speeds(self):
+        for body in ("The zone limit is 45 mph.", "The limit was 45 mph.", "Posted at 45 mph zone."):
+            self.assertEqual([c.kind for c in self.claims(body)], ["LIMIT"], body)
+
+    def test_incident_date_preferred_over_other_dates(self):
+        _, date = extract_claims("Filed 2026-03-05 by records.\nIncident date 2026-03-02. Stop at 21:16.")
+        self.assertEqual(date, "2026-03-02")
+
+    def test_unit_count_remembers_the_event(self):
+        claim = self.claims("One unit was on scene.")[0]
+        self.assertEqual((claim.kind, claim.event, claim.ref_event), ("COUNT", "UNIT", "ON_SCENE"))
+
     def test_report_without_header(self):
         claims, date = extract_claims("Vehicle stopped at 21:16.")
         self.assertEqual((claims[0].kind, claims[0].event, date), ("TIME", "STOP", None))

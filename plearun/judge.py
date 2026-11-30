@@ -18,7 +18,7 @@ from typing import Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from .claims import COUNT, DURATION, LIMIT, SPEED, TIME, Claim
 from .clocks import ClockModel, absolute_interval, difference
-from .events import CALL_911
+from .events import CALL_911, DISPATCHED, ON_SCENE
 from .model import DIRECT, SOURCE_PRIORITY, Evidence
 
 MATCH, CONFLICT, NOT_SETTLED, NOT_CHECKABLE = "match", "conflict", "not_settled", "not_checkable"
@@ -29,7 +29,10 @@ SPEED_CONFLICT_MARGIN_MPH = 2
 DURATION_HEDGE = (0.25, 30.0)  # "roughly 2 minutes": +-25 %, at least 30 s
 DURATION_EXACT = (0.10, 10.0)
 DURATION_CONFLICT_MARGIN_S = 30.0
+MAX_DURATION_PAIRS = 10_000   # beyond this the endpoints are too ambiguous to judge
 MINUTE = 60.0
+DAY = 86400.0
+DAY_SHIFTS = (0.0, DAY, -DAY)  # an HH:MM claim may fall on either side of midnight
 
 _OFFICER = re.compile(r"\b(?:officer|ofc|trooper|deputy|sgt|sergeant|cpl|corporal|patrol)\b",
                       re.IGNORECASE)
@@ -98,12 +101,22 @@ def _judge_time(claim: Claim, ctx: JudgeContext, choose: Chooser) -> Verdict:
             for iv in [absolute_interval(ctx.clocks, ev)] if iv is not None]
     if not rows:
         return _open(claim, NOT_CHECKABLE, f"no record logs a {claim.event} event")
-    start = ctx.midnight + claim.value - claim.value % MINUTE
-    window = (start, start + MINUTE)
     margin = (HEDGED_TIME_TOL_S if claim.hedged else 0.0) + ctx.clocks.slack
-    supports = [ev for ev, iv in rows if window[0] <= _point(ev, iv) < window[1]]
-    contradicts = [ev for ev, iv in rows if _gap(iv, window) > margin]
-    return _decide(claim, supports, contradicts, len(rows), choose, f"{claim.event} rows")
+    outcomes = []
+    for shift in DAY_SHIFTS:  # match if any day fits; conflict only if every day contradicts
+        start = ctx.midnight + shift + claim.value - claim.value % MINUTE
+        window = (start, start + MINUTE)
+        outcomes.append(([ev for ev, iv in rows if window[0] <= _point(ev, iv) < window[1]],
+                         [ev for ev, iv in rows if _gap(iv, window) > margin]))
+    what = f"{claim.event} rows"
+    full_support = next((s for s, _ in outcomes if len(s) == len(rows)), [])
+    if full_support:
+        return _decide(claim, full_support, [], len(rows), choose, what)
+    if all(len(c) == len(rows) for _, c in outcomes):
+        return _decide(claim, [], outcomes[0][1], len(rows), choose, what)
+    same_day_support, same_day_contra = outcomes[0]
+    return _open(claim, NOT_SETTLED, f"{len(same_day_support)} of {len(rows)} {what} support it, "
+                                     f"{len(same_day_contra)} clearly contradict it")
 
 
 def _attributable(ev: Evidence) -> bool:
@@ -140,9 +153,23 @@ def _camera_support(claim: Claim, ctx: JudgeContext, choose: Chooser,
                  "camera readings disagree or are absent; cameras cannot identify the vehicle")
 
 
+def _near_claim_time(ev: Evidence, claim: Claim, ctx: JudgeContext) -> bool:
+    """False only for a statement we can place on the wall clock and that is
+    clearly far from the time the claim talks about (e.g. a later speed)."""
+    if claim.context_time is None or ctx.midnight is None:
+        return True
+    iv = absolute_interval(ctx.clocks, ev)
+    if iv is None:
+        return True  # unaligned transcript: cannot place it, keep it
+    reach = HEDGED_TIME_TOL_S + ctx.clocks.slack
+    centre = ctx.midnight + claim.context_time
+    return any(_gap(iv, (centre + d - reach, centre + d + MINUTE + reach)) == 0 for d in DAY_SHIFTS)
+
+
 def _judge_speed(claim: Claim, ctx: JudgeContext, choose: Chooser) -> Verdict:
     tol = SPEED_HEDGE_TOL_MPH if claim.hedged else 0
-    stated = [ev for ev in ctx.evidence if ev.speed is not None and _attributable(ev)]
+    stated = [ev for ev in ctx.evidence
+              if ev.speed is not None and _attributable(ev) and _near_claim_time(ev, claim, ctx)]
     if stated:
         return _compare(claim, stated, lambda ev: ev.speed, tol, choose, "officer speed statements")
     return _camera_support(claim, ctx, choose, lambda ev: ev.speed, tol, timed=True)
@@ -173,6 +200,9 @@ def _judge_duration(claim: Claim, ctx: JudgeContext, choose: Chooser) -> Verdict
     if not later or not earlier:
         return _open(claim, NOT_CHECKABLE,
                      f"records do not log both {claim.event} and {claim.ref_event}")
+    total = len(later) * len(earlier)
+    if total > MAX_DURATION_PAIRS:
+        return _open(claim, NOT_SETTLED, f"{total} candidate endpoint pairs: too ambiguous")
     pairs = [(a, iv) for a in later for b in earlier
              for iv in [difference(ctx.clocks, a, b)] if iv is not None]
     if not pairs:
@@ -181,15 +211,19 @@ def _judge_duration(claim: Claim, ctx: JudgeContext, choose: Chooser) -> Verdict
     window = _duration_window(claim)
     supports = [a for a, iv in pairs if window[0] <= (iv[0] + iv[1]) / 2 <= window[1]]
     contradicts = [a for a, iv in pairs if _gap(iv, window) > DURATION_CONFLICT_MARGIN_S]
-    return _decide(claim, supports, contradicts, len(pairs), choose, "endpoint pairs")
+    # `total`, not len(pairs): a pair on unalignable clocks is unknown, so it blocks "all agree".
+    return _decide(claim, supports, contradicts, total, choose, "endpoint pairs")
 
 
-def _distinct(logs: List[Evidence], what: Optional[str]) -> List[Evidence]:
+def _distinct(logs: List[Evidence], claim: Claim) -> List[Evidence]:
+    """Distinct 911 calls (by id), or distinct units with the event the claim
+    names ("on scene"), defaulting to units dispatched or on scene."""
+    unit_events = {claim.ref_event} if claim.ref_event else {DISPATCHED, ON_SCENE}
     seen: Dict[str, Evidence] = {}
     for ev in sorted(logs, key=lambda e: (e.file, e.row)):
-        if what == CALL_911 and ev.event == CALL_911:
+        if claim.event == CALL_911 and ev.event == CALL_911:
             key = ev.ident or f"{ev.file}:{ev.row}"
-        elif what != CALL_911 and ev.unit:
+        elif claim.event != CALL_911 and ev.unit and ev.event in unit_events:
             key = ev.unit
         else:
             continue
@@ -198,16 +232,17 @@ def _distinct(logs: List[Evidence], what: Optional[str]) -> List[Evidence]:
 
 
 def _judge_count(claim: Claim, ctx: JudgeContext, choose: Chooser) -> Verdict:
+    """Counts can match but never conflict: a log may hold other incidents'
+    calls or units, and an export may be partial."""
     logs = [ev for ev in ctx.evidence if ev.source == "dispatch"]
     if not logs:
         return _open(claim, NOT_CHECKABLE, "no dispatch log to count from")
-    items, wanted = _distinct(logs, claim.event), int(claim.value)
+    items, wanted = _distinct(logs, claim), int(claim.value)
     if items and len(items) == wanted:
         return _cited(claim, MATCH, items, choose, f"dispatch log shows exactly {wanted}")
-    if len(items) > wanted:
-        return _cited(claim, CONFLICT, items[wanted:], choose,
-                      f"dispatch log shows {len(items)}, more than {wanted}")
-    return _open(claim, NOT_SETTLED, f"dispatch log shows {len(items)}; the export may be partial")
+    return _open(claim, NOT_SETTLED,
+                 f"dispatch log shows {len(items)}, claim says {wanted}; logs can be partial "
+                 "or include other incidents, so counts never conflict")
 
 
 _HANDLERS = {TIME: _judge_time, SPEED: _judge_speed, LIMIT: _judge_limit,

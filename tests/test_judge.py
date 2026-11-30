@@ -27,6 +27,12 @@ class TimeClaims(TempDirCase):
         self.assertEqual(found["finding"], "conflict")
         self.assertEqual(found["cite"], {"file": "n.csv", "row": 2})
 
+    def test_time_just_after_midnight(self):
+        dispatch = dispatch_json(dispatch_event("D-1", "911_call", "2026-03-03T00:03:10-05:00"),
+                                 dispatch_event("D-2", "unit_on_scene", "2026-03-02T23:58:00-05:00"))
+        found = self.run_case("The 911 call was logged at 00:03.", {"d.json": dispatch})[0]
+        self.assertEqual(found["finding"], "match")
+
     def test_event_missing_from_records_is_not_checkable(self):
         found = self.run_case("The scene was cleared at 21:50.", {"d.json": DISPATCH})[0]
         self.assertEqual(found["finding"], "not_checkable")
@@ -40,6 +46,21 @@ class SpeedClaims(TempDirCase):
         found = self.run_case("He was travelling 58 mph.",
                               {"d.json": DISPATCH, "b.vtt": self.vtt("Officer Lee: 72 in a 45.")})[0]
         self.assertEqual((found["finding"], found["quote"]), ("conflict", "72 in a 45"))
+
+    def test_limit_sentence_in_a_note_is_not_a_speed(self):
+        notes = "ID,Author,Note,Time\nN-1,Officer Lee,Zone limit is 45 mph,21:14\n"
+        found = self.run_case("He was travelling 58 mph.", {"d.json": DISPATCH, "n.csv": notes})[0]
+        self.assertNotEqual(found["finding"], "conflict")
+
+    def test_note_with_two_speeds_is_not_settled(self):
+        notes = 'ID,Author,Note,Time\nN-1,Officer Lee,"Driver says 40 mph; radar had 58 mph",21:14\n'
+        found = self.run_case("He was travelling 58 mph.", {"d.json": DISPATCH, "n.csv": notes})[0]
+        self.assertEqual(found["finding"], "not_settled")
+
+    def test_speed_stated_at_another_time_is_ignored(self):
+        notes = "ID,Author,Note,Time\nN-1,Officer Lee,Driver slowed to 30 mph,22:40\n"
+        found = self.run_case("At 21:14 he was travelling 58 mph.", {"d.json": DISPATCH, "n.csv": notes})
+        self.assertNotEqual(self.finding(found, "58")["finding"], "conflict")
 
     def test_hearsay_speed_is_ignored(self):
         found = self.run_case("He was travelling 58 mph.",
@@ -65,6 +86,12 @@ class DurationClaims(TempDirCase):
                               {"d.json": DISPATCH})
         self.assertEqual([f["finding"] for f in found], ["match", "conflict"])
 
+    def test_unalignable_pair_blocks_a_verdict(self):
+        notes = "ID,Author,Note,Time\nN-1,Officer Lee,Arrived on scene,21:30\n"
+        found = self.run_case("A unit was on scene about 3 minutes after it was dispatched.",
+                              {"d.json": DISPATCH, "n.csv": notes})[0]
+        self.assertEqual(found["finding"], "not_settled")
+
     def test_cross_clock_needs_alignment(self):
         found = self.run_case("A unit was on scene roughly 2 minutes after the stop.",
                               {"d.json": DISPATCH, "n.csv": NOTES})[0]
@@ -87,14 +114,17 @@ class CountClaims(TempDirCase):
     TWO_CALLS = dispatch_json(dispatch_event("D-1", "911_call", "2026-03-02T21:10:00-05:00"),
                               dispatch_event("D-2", "911_call", "2026-03-02T21:12:00-05:00"))
 
-    def test_count_match_and_too_few_claimed(self):
-        found = self.run_case("Two 911 calls were logged. One 911 call was logged.",
-                              {"d.json": self.TWO_CALLS})
-        self.assertEqual([f["finding"] for f in found], ["match", "conflict"])
+    def test_counts_match_but_never_conflict(self):
+        found = self.run_case("Two 911 calls were logged. One 911 call was logged. "
+                              "Three 911 calls were logged.", {"d.json": self.TWO_CALLS})
+        self.assertEqual([f["finding"] for f in found], ["match", "not_settled", "not_settled"])
 
-    def test_more_claimed_than_logged_is_not_settled(self):
-        found = self.run_case("Three 911 calls were logged.", {"d.json": self.TWO_CALLS})[0]
-        self.assertEqual(found["finding"], "not_settled")
+    def test_units_are_counted_for_the_named_event(self):
+        dispatch = dispatch_json(
+            dispatch_event("D-1", "unit_on_scene", "2026-03-02T21:17:00-05:00", unit="L-12"),
+            dispatch_event("D-2", "unit_dispatched", "2026-03-02T21:15:00-05:00", unit="L-15"))
+        found = self.run_case("One unit was on scene. Two units were dispatched.", {"d.json": dispatch})
+        self.assertEqual([f["finding"] for f in found], ["match", "not_settled"])
 
 
 if __name__ == "__main__":

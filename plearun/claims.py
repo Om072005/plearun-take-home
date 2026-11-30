@@ -23,6 +23,7 @@ NONE = "NONE"
 
 _HEADER = re.compile(r"SYNTHETIC|FICTIONAL|^\s*incident\b", re.IGNORECASE)
 _DATE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
+_INCIDENT_DATE = re.compile(r"\bincident\b[^\n]{0,40}?\b(\d{4}-\d{2}-\d{2})\b", re.IGNORECASE)
 _BOUNDARY = re.compile(r"[.!?]+[\"')\]]*\s+(?=[A-Z0-9\"'(])")
 _CLAUSE_BREAK = re.compile(r"[,;](?=\s)")
 _ABBREVIATIONS = {"approx.", "mr.", "ms.", "mrs.", "dr.", "st.", "no.", "ofc.", "sgt.",
@@ -38,7 +39,7 @@ class Claim(NamedTuple):
     value: float = 0.0
     hedged: bool = False
     event: Optional[str] = None       # TIME: event timed; DURATION: later event; COUNT: what
-    ref_event: Optional[str] = None   # DURATION: event it is measured from
+    ref_event: Optional[str] = None   # DURATION: event measured from; COUNT: units' event
     sign: int = 1                     # DURATION: +1 "after", -1 "before"
     context_time: Optional[float] = None  # seconds after midnight of a time in the sentence
 
@@ -109,7 +110,9 @@ def _claims_for(text: str, span: Span, clause: Span, sentence: Span, q: Quantity
     if q.kind == DURATION:
         return [_duration_claim(text, span, clause, q)]
     if q.kind == COUNT:
-        return [Claim(claim_text, COUNT, q.value, q.hedged, q.extra)]
+        named = {name for name, _, _ in events.find_events(text[clause[0]:clause[1]])}
+        unit_event = next((e for e in (events.ON_SCENE, events.DISPATCHED) if e in named), None)
+        return [Claim(claim_text, COUNT, q.value, q.hedged, q.extra, unit_event)]
     if q.kind == SHORTHAND:
         return [Claim(claim_text, SPEED, q.value, q.hedged, context_time=context),
                 Claim(claim_text, LIMIT, float(q.extra or 0), q.hedged, context_time=context)]
@@ -132,13 +135,23 @@ def _sentence_claims(text: str, sentence: Span) -> List[Claim]:
     return claims
 
 
+def report_date(report: str) -> Optional[str]:
+    """The incident date: from the header line, else next to the word
+    "incident", else the first date in the report."""
+    first_line = report.lstrip().split("\n", 1)[0]
+    for m in (_DATE.search(first_line) if _HEADER.search(first_line) else None,
+              _INCIDENT_DATE.search(report), _DATE.search(report)):
+        if m:
+            return m.group(1)
+    return None
+
+
 def extract_claims(report: str) -> Tuple[Tuple[Claim, ...], Optional[str]]:
     """Return (claims in report order, incident date YYYY-MM-DD or None)."""
-    date = _DATE.search(report)
     claims: List[Claim] = []
     for sentence in _sentences(report, _body_start(report)):
         claims.extend(_sentence_claims(report, sentence))
-    return tuple(claims), date.group(1) if date else None
+    return tuple(claims), report_date(report)
 
 
 __all__ = ["Claim", "extract_claims", "NONE", "TIME", "SPEED", "LIMIT", "DURATION", "COUNT"]
