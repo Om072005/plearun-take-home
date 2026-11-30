@@ -24,7 +24,7 @@ _TIMING = re.compile(r"^\s*" + _TIMESTAMP + r"\s+-->\s+" + _TIMESTAMP + r"(?:\s.
 _TAGS = re.compile(r"\s*(?:\[[^\]]*\]\s*)*")             # "[SYNTHETIC] " etc.
 _VOICE = re.compile(r"<v(?:\.[^\s>]*)?\s+([^>]+)>\s*")   # "<v Officer Lee>"
 _LABEL = re.compile(r"([A-Z][A-Za-z0-9 .'\-]{0,40}?):\s+")  # "Officer Lee: "
-_NON_CUE_BLOCKS = ("NOTE", "STYLE", "REGION")
+_NON_CUE_BLOCK = re.compile(r"^(?:NOTE|STYLE|REGION)(?:\s|$)")  # not a cue id like "NOTE-1"
 
 
 class Cue(NamedTuple):
@@ -59,7 +59,7 @@ def _blocks(lines: List[str]) -> List[List[str]]:
 
 
 def _cue(block: List[str], number: int) -> Optional[Cue]:
-    if block[0].startswith(_NON_CUE_BLOCKS):
+    if _NON_CUE_BLOCK.match(block[0]):
         return None
     timing_at = next((i for i in range(min(2, len(block))) if "-->" in block[i]), None)
     if timing_at is None:

@@ -35,10 +35,11 @@ _LIMITS = (
                r"(?:\s*mph)?(?:\s+(?:mph\s+)?zone)?", re.IGNORECASE),
     re.compile(r"(?<![\d.])(\d{1,3})(?:\s*mph)?[\s-]+(?:mph\s+)?(?:speed\s+)?zone\b",
                re.IGNORECASE),
-    re.compile(r"\bspeed\s+limit\s+(?:of\s+|is\s+|was\s+)?(\d{1,3})(?:\s*mph)?",
+    re.compile(r"\blimit\s+(?:is\s+|was\s+|of\s+|=\s*|:\s*)?(\d{1,3})(?:\s*mph)?",
                re.IGNORECASE),
-    re.compile(r"\blimit\s+of\s+(\d{1,3})(?:\s*mph)?", re.IGNORECASE),
 )
+# "N mph" right after limit/zone/posted words describes the road, not the car.
+_LIMIT_CONTEXT = re.compile(r"\b(?:limit|zone|posted)\b[^.;,\d]{0,20}$", re.IGNORECASE)
 _SHORTHAND = re.compile(  # officer radio shorthand: "58 in a 45"
     r"(?<![\d.:])(\d{1,3})\s+in\s+an?\s+(\d{1,3})\b(?!\s*(?:min|sec|hour|hr))",
     re.IGNORECASE)
@@ -49,7 +50,7 @@ _DIRECTION = re.compile(
     r"\s*(after|later\s+than|following|before|prior\s+to|earlier\s+than)\b", re.IGNORECASE)
 _COUNT = re.compile(
     r"(?<![\d.:])(\d{1,2}(?!\d)|\b(?:" + _WORDS + r")\b)\s+(?:separate\s+|different\s+)?"
-    r"(911\s+calls?|calls?|units?|officers?|patrol\s+cars?)\b", re.IGNORECASE)
+    r"(911\s+calls?|calls?|units?|patrol\s+cars?)\b", re.IGNORECASE)
 
 _PRIORITY = {LIMIT: 0, SHORTHAND: 1, SPEED: 2, DURATION: 3, COUNT: 4, TIME: 5}
 _UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600}
@@ -91,7 +92,8 @@ def _times(text: str) -> List[Quantity]:
 
 
 def _speeds_and_limits(text: str) -> List[Quantity]:
-    found = [_q(SPEED, float(m.group(1)), m, text) for m in _SPEED.finditer(text)]
+    found = [_q(SPEED, float(m.group(1)), m, text) for m in _SPEED.finditer(text)
+             if not _LIMIT_CONTEXT.search(text[max(0, m.start() - 30):m.start()])]
     found += [_q(LIMIT, float(m.group(1)), m, text) for rx in _LIMITS for m in rx.finditer(text)]
     found += [_q(SHORTHAND, float(m.group(1)), m, text, m.group(2)) for m in _SHORTHAND.finditer(text)]
     return found
@@ -128,15 +130,23 @@ def direction_after(text: str, end: int) -> Tuple[int, int]:
     return (-1 if word.startswith(("before", "prior", "earlier")) else 1), m.end()
 
 
-def stated_speed_and_limit(text: str) -> Tuple[Optional[int], Optional[int], Optional[Tuple[int, int]]]:
-    """First speed / limit stated in a free-text note, with the span to quote."""
-    speed = limit = None
-    span: Optional[Tuple[int, int]] = None
+class Statement(NamedTuple):
+    speed: Optional[int]
+    limit: Optional[int]
+    start: int
+    end: int
+
+
+def stated_values(text: str) -> List[Statement]:
+    """Every speed / limit stated in free text, each with the span to quote.
+    All of them are returned, so a note that mentions two speeds cannot be
+    read as if it only said the first one."""
+    found = []
     for q in find_quantities(text):
-        if q.kind == SHORTHAND and speed is None:
-            speed, limit, span = int(q.value), int(q.extra or 0), (q.start, q.end)
-        elif q.kind == SPEED and speed is None:
-            speed, span = int(q.value), span or (q.start, q.end)
-        elif q.kind == LIMIT and limit is None:
-            limit, span = int(q.value), span or (q.start, q.end)
-    return speed, limit, span
+        if q.kind == SHORTHAND:
+            found.append(Statement(int(q.value), int(q.extra or 0), q.start, q.end))
+        elif q.kind == SPEED:
+            found.append(Statement(int(q.value), None, q.start, q.end))
+        elif q.kind == LIMIT:
+            found.append(Statement(None, int(q.value), q.start, q.end))
+    return found

@@ -59,11 +59,20 @@ class NotesCsv(unittest.TestCase):
     def test_cp1252_text_and_stated_speed(self):
         raw = b'ID,Author,Note,Time\r\nN-9,Officer Lee,"Clocked \x9358 in a 45\x94",21:15\r\n'
         rows = parse_record("n.csv", read_text_bytes(raw), CTX)
-        self.assertEqual((rows[0].speed, rows[0].limit), (58, 45))
-        self.assertIn("“58 in a 45”", rows[0].quote)
+        self.assertEqual((rows[0].speed, rows[0].limit, rows[0].quote), (58, 45, "58 in a 45"))
+
+    def test_every_stated_speed_is_kept(self):
+        text = ('ID,Author,Note,Time\nN-1,Officer Lee,"Driver says 40 mph; radar had 58 mph",21:14\n'
+                "N-2,Officer Lee,Zone limit is 45 mph,21:14\n")
+        rows = parse_record("n.csv", text, CTX)
+        self.assertEqual([(r.speed, r.limit) for r in rows], [(40, None), (58, None), (None, 45)])
+
+    def test_very_long_note_is_not_dropped(self):
+        text = "ID,Author,Note,Time\nN-1,Officer Lee,\"" + "x" * 200_000 + ' stopped",21:16\n'
+        self.assertEqual(parse_record("n.csv", text, CTX)[0].event, "STOP")
 
     def test_multiline_quoted_note_cites_first_line(self):
-        text = 'ID,Author,Note,Time\nN-1,Officer Lee,"Stopped at lot\nsecond line",21:16\nN-2,X,ok,21:17\n'
+        text = 'ID,Author,Note,Time\nN-1,Officer Lee,"Stopped at lot\nsecond line",21:16\nN-2,X,Arrived on scene,21:17\n'
         rows = parse_record("n.csv", text, CTX)
         self.assertEqual([r.row for r in rows], [2, 4])
 
@@ -119,6 +128,10 @@ class WebVtt(unittest.TestCase):
         self.assertEqual(split_speaker("[SYNTHETIC] Officer Lee: 58 in a 45."),
                          ("Officer Lee", "58 in a 45."))
         self.assertEqual(split_speaker("no speaker here"), (None, "no speaker here"))
+
+    def test_cue_id_starting_with_note_is_still_a_cue(self):
+        text = "WEBVTT\n\nNOTE real comment\n\nNOTE-1\n00:00.000 --> 00:01.000\nhello\n"
+        self.assertEqual([c.number for c in cue_blocks(text)], [1])
 
     def test_not_webvtt(self):
         self.assertEqual(cue_blocks("00:00.000 --> 00:01.000\nhello\n"), [])

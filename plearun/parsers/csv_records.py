@@ -13,9 +13,11 @@ from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
 from .. import events
 from ..model import CIRCUMSTANTIAL, DIRECT, Evidence
-from ..patterns import TIME, find_quantities, stated_speed_and_limit
+from ..patterns import TIME, find_quantities, stated_values
 from ..textio import split_lines
 from ..timeparse import Stamp, TimeContext, parse_timestamp
+
+csv.field_size_limit(2 ** 31 - 1)  # default 128 KB would silently drop a long note
 
 _ROLES = {
     "time": ("timestamp", "time", "ts", "datetime", "date_time", "logged", "logged_at"),
@@ -117,19 +119,31 @@ def _note_time(cells: List[str], columns: Columns, text: str, file: str,
     return parse_timestamp(text[spoken[0].start:spoken[0].end], 0, ctx.midnight) if spoken else None
 
 
-def _note_row(file: str, line_no: int, raw: str, cells: List[str],
-              columns: Columns, ctx: TimeContext) -> Optional[Evidence]:
+def _note_rows(file: str, line_no: int, raw: str, cells: List[str],
+               columns: Columns, ctx: TimeContext) -> List[Evidence]:
+    """One evidence row for the event a note describes, plus one per speed or
+    limit it states (so "driver said 40, radar had 58" yields two statements)."""
     text = _cell(cells, columns, "text") or ""
     stamp = _note_time(cells, columns, text, file, ctx)
     if stamp is None:
-        return None
-    speed, limit, _ = stated_speed_and_limit(text)
-    return Evidence(
+        return []
+    base = Evidence(
         file=file, row=line_no, quote=text if text and text in raw else raw.strip(),
         source="notes", clock="notes:" + file, t=stamp.epoch, res=stamp.res,
-        event=events.classify(text), speed=speed, limit=limit,
-        speaker=_cell(cells, columns, "author"), ident=_cell(cells, columns, "ident"),
-        strength=DIRECT)
+        event=events.classify(text), speaker=_cell(cells, columns, "author"),
+        ident=_cell(cells, columns, "ident"), strength=DIRECT)
+    found = [base] if base.event else []
+    for said in stated_values(text):
+        quote = text[said.start:said.end]
+        found.append(base._replace(event=None, speed=said.speed, limit=said.limit,
+                                   quote=quote if quote in raw else base.quote))
+    return found
+
+
+def _camera_rows(file: str, line_no: int, raw: str, cells: List[str],
+                 columns: Columns, ctx: TimeContext) -> List[Evidence]:
+    row = _camera_row(file, line_no, raw, cells, columns, ctx)
+    return [row] if row is not None else []
 
 
 def _is_data(cells: Optional[List[str]], raw: str, header: List[str]) -> bool:
@@ -149,14 +163,12 @@ def parse_csv(file: str, text: str, ctx: TimeContext) -> List[Evidence]:
     columns = _map_columns(header)
     if "time" not in columns:
         return []
-    build = _camera_row if "speed" in columns else _note_row if "text" in columns else None
+    build = _camera_rows if "speed" in columns else _note_rows if "text" in columns else None
     if build is None:
         return []
     header_norm = [_normalise(h) for h in header]
-    found = []
+    found: List[Evidence] = []
     for line_no, raw, cells in _records(lines, header_index + 1):
         if _is_data(cells, raw, header_norm):
-            evidence = build(file, line_no, raw, cells, columns, ctx)
-            if evidence is not None:
-                found.append(evidence)
+            found.extend(build(file, line_no, raw, cells, columns, ctx))
     return found
