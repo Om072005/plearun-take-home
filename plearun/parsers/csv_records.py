@@ -151,7 +151,9 @@ def _is_data(cells: Optional[List[str]], raw: str, header: List[str]) -> bool:
         return False
     if raw.lstrip("﻿ ").startswith("#"):
         return False
-    return [_normalise(c) for c in cells] != header
+    if not cells[0].strip()[:1].isalpha():  # fast path: data rows start with a time or id
+        return True
+    return [_normalise(c) for c in cells] != header  # a repeated header line
 
 
 def parse_csv(file: str, text: str, ctx: TimeContext) -> List[Evidence]:
