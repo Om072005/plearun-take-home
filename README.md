@@ -34,4 +34,4 @@ Python 3.9+ (the provided `mock_llm.py` needs 3.9; the tool itself runs on 3.8).
 Free-text event linking breaks first. Next is timezone and DST handling for files with only epoch or naive stamps. Then camera evidence, which needs plate or lane columns to be decisive.
 
 ## Tools used
-Python 3 standard library, `unittest` and git. An AI coding assistant helped analyse the sample data, compare designs, and draft code, tests and docs. I reviewed, ran and verified everything, and can explain every line.
+Python 3 standard library, `unittest` and git. An AI coding assistant helped analyse the sample data, compare designs, and draft code, tests and docs. 
