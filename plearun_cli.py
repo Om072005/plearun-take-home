@@ -39,7 +39,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     if not os.path.isdir(args.records_dir):
         sys.stderr.write(f"error: records directory not found: {args.records_dir}\n")
         return 2
-    choose = make_chooser(load_provider()) if args.llm else default_chooser
+    provider = load_provider() if args.llm else None
+    choose = make_chooser(provider) if provider is not None else default_chooser
     result = run(args.report, args.records_dir, choose,
                  explain=sys.stderr if args.explain else None)
     # ASCII-only JSON: exact after decoding, and safe on any console encoding.

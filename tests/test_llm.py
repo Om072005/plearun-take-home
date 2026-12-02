@@ -32,8 +32,14 @@ class ParseSelection(unittest.TestCase):
 
 class Chooser(unittest.TestCase):
     def test_mock_provider_falls_back_to_default(self):
-        choose = make_chooser(load_provider())
+        provider = load_provider()
+        if provider is None:
+            self.skipTest("the provided mock_llm.py needs Python 3.9+")
+        choose = make_chooser(provider)
         self.assertEqual(choose(CLAIM, CANDIDATES), default_chooser(CLAIM, CANDIDATES))
+
+    def test_missing_provider_is_reported_not_raised(self):
+        self.assertIsNone(load_provider("no_such_provider_module"))
 
     def test_provider_may_pick_another_supporting_row(self):
         choose = make_chooser(lambda prompt, ids: reply([ids[1]]))

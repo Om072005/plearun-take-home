@@ -72,6 +72,14 @@ def make_chooser(complete: Complete) -> Chooser:
     return choose
 
 
-def load_provider(module_name: str = "mock_llm") -> Complete:
-    """Import the provider module (mock_llm.py by default) exposing complete()."""
-    return importlib.import_module(module_name).complete
+def load_provider(module_name: str = "mock_llm") -> Optional[Complete]:
+    """Import the provider module (mock_llm.py by default) exposing complete().
+    Returns None (with a warning) if it cannot be loaded, so --llm degrades to
+    the deterministic choice instead of crashing (the provided mock uses
+    list[str] annotations, which fail to import on Python 3.8)."""
+    try:
+        return importlib.import_module(module_name).complete
+    except Exception as exc:  # any import-time failure of an optional plug-in
+        sys.stderr.write(f"warning: LLM provider {module_name!r} unavailable "
+                         f"({type(exc).__name__}: {exc}); using deterministic choice\n")
+        return None
